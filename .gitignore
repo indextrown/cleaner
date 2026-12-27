@@ -12,3 +12,5 @@ Tuist/.cache/
 
 # 로컬 서명 설정
 Signing.xcconfig
+*.p8
+*.p12
