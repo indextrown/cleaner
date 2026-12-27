@@ -17,6 +17,8 @@ public struct ScanOptions: Sendable {
     /// 디렉터리 하나를 읽는 데 이보다 오래 걸리면 "응답 없음"(ETIMEDOUT)으로 표시하고 넘어간다.
     /// `~/Library/Caches/com.apple.Music`처럼 macOS가 권한 확인 창을 띄우는 폴더는 사용자가 답할 때까지 열리지 않는다.
     public var directoryTimeout: Duration
+    /// 있으면 정리 후보가 있을 수 있는 폴더에만 들어간다. nil이면 모두 읽는다.
+    var focus: ScanFocus?
     /// 테스트용. 디렉터리를 읽기 직전에 경로를 넘겨 부른다.
     var beforeReading: (@Sendable (String) -> Void)?
 
@@ -160,6 +162,7 @@ final class ScanJob: @unchecked Sendable {
     private struct WorkItem {
         let node: DirectoryNode
         let path: String
+        let depth: ScanFocus.Depth
     }
 
     /// 디렉터리 하나를 읽은 결과. 작업을 가져간 뒤에 노드에 반영한다.
@@ -181,6 +184,7 @@ final class ScanJob: @unchecked Sendable {
     private let device: dev_t
     private let options: ScanOptions
     private let progress: ScanProgress
+    private let hasSnapshots: Bool
 
     private let condition = NSCondition()
     private var pending: [WorkItem]
@@ -206,7 +210,8 @@ final class ScanJob: @unchecked Sendable {
         self.device = device
         self.options = options
         self.progress = progress
-        self.pending = [WorkItem(node: root, path: rootPath)]
+        self.pending = [WorkItem(node: root, path: rootPath, depth: options.focus?.depth(ofRoot: rootPath) ?? .everything)]
+        self.hasSnapshots = LocalSnapshots.exist(on: rootPath)
     }
 
     var issues: [ScanIssue] { issueStore.withLock { $0 } }
@@ -284,7 +289,7 @@ final class ScanJob: @unchecked Sendable {
             IOPOL_SCOPE_THREAD,
             IOPOL_MATERIALIZE_DATALESS_FILES_OFF
         )
-        let reader = DirectoryReader()
+        let reader = DirectoryReader(asksEveryPrivateSize: hasSnapshots)
         var entries: [DirectoryEntry] = []
         while let item = nextItem(worker: worker) {
             progress.setReading(item.path, worker: worker)
@@ -376,7 +381,9 @@ final class ScanJob: @unchecked Sendable {
         var contents = Contents()
         entries.removeAll(keepingCapacity: true)
         do {
-            try reader.read(path: item.path, device: device, into: &entries)
+            try reader.read(
+                path: item.path, device: device, measuresSharing: item.depth == .everything, into: &entries
+            )
         } catch {
             switch error {
             case .otherVolume:
@@ -389,6 +396,13 @@ final class ScanJob: @unchecked Sendable {
                 contents.issues.append(ScanIssue(path: item.path, errno: code))
             }
             return contents
+        }
+
+        // 프로젝트를 찾는 중이면, 하위 폴더 구성만으로 후보가 되는 폴더(가상환경 등)는 여기서부터 모두 읽는다.
+        var depth = item.depth
+        if depth == .projects, let focus = options.focus,
+           focus.isArtifact(childDirectories: entries.lazy.filter { $0.kind == .directory }.map(\.name)) {
+            depth = .everything
         }
 
         for entry in entries {
@@ -406,8 +420,14 @@ final class ScanJob: @unchecked Sendable {
                     child.status = .otherVolume
                 } else if options.excludedPaths.contains(childPath) {
                     child.status = .excluded
+                } else if let focus = options.focus {
+                    if let childDepth = focus.depth(of: entry.name, path: childPath, in: depth) {
+                        contents.subdirectories.append(WorkItem(node: child, path: childPath, depth: childDepth))
+                    } else {
+                        child.status = .excluded
+                    }
                 } else {
-                    contents.subdirectories.append(WorkItem(node: child, path: childPath))
+                    contents.subdirectories.append(WorkItem(node: child, path: childPath, depth: .everything))
                 }
                 continue
             }

@@ -53,7 +53,13 @@ enum Finder {
 /// 오래 걸리는 작업 동안 App Nap을 막는다. 창이 뒤에 있으면 macOS가 앱을 느리게 돌려 스캔이 몇 배 늦어진다.
 @MainActor
 enum BackgroundActivity {
+    private static var runningCount = 0
+    /// 스캔이나 삭제를 하는 중인지. 업데이트는 이때 앱을 다시 켜지 않는다.
+    static var isRunning: Bool { runningCount > 0 }
+
     static func run<T>(_ reason: String, _ work: () async throws -> T) async rethrows -> T {
+        runningCount += 1
+        defer { runningCount -= 1 }
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: reason)
         defer { ProcessInfo.processInfo.endActivity(activity) }
         return try await work()

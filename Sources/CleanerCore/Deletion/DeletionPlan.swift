@@ -78,7 +78,8 @@ public struct DeletionPlanner: Sendable {
     public var policy: DeletionPolicy
     public var commandResolver: CommandResolver
     public var isApplicationRunning: @Sendable (String) -> Bool
-    /// true면 쓰기 권한이 없는 휴지통 이동을 막지 않고 `requiresAuthorization`으로 표시한다.
+    /// true면 쓰기 권한이 없는 항목을 막지 않고, 휴지통으로 옮기도록 바꿔 `requiresAuthorization`으로 표시한다.
+    /// 관리자 권한으로 바로 지우지 않는 이유는, 잘못 골랐을 때 되돌릴 수 있어야 하기 때문이다.
     /// 실행할 때 `Deleter.authorizedTrash`(Finder 인증)가 있어야 한다.
     public var authorizesTrash: Bool
 
@@ -102,7 +103,8 @@ public struct DeletionPlanner: Sendable {
         DeletionPlan(items: targets.map(check))
     }
 
-    private func check(_ target: DeletionTarget) -> PlannedDeletion {
+    private func check(_ requested: DeletionTarget) -> PlannedDeletion {
+        var target = requested
         var blocker: PlannedDeletion.Blocker?
         var warnings: [PlannedDeletion.Warning] = []
         if let violation = policy.violation(for: target) {
@@ -111,7 +113,8 @@ public struct DeletionPlanner: Sendable {
             switch target.method {
             case .remove, .moveToTrash:
                 if !Self.isWritable(target.path) {
-                    if target.method == .moveToTrash && authorizesTrash {
+                    if authorizesTrash {
+                        target.method = .moveToTrash
                         warnings.append(.requiresAuthorization)
                     } else {
                         blocker = .requiresAdministrator

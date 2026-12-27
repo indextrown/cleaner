@@ -27,7 +27,7 @@ struct ApplicationsView: View {
                 }
             }
         }
-        .navigationTitle("앱")
+        .navigationTitle("앱 지우기")
         .navigationSubtitle(model.applications.isEmpty ? "" : "\(model.applications.count)개 · \(Format.bytes(model.totalBytes))")
         .toolbar {
             Button("새로 고침", systemImage: "arrow.clockwise") {

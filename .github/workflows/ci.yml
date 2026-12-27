@@ -1,0 +1,27 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift test
+  build:
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      MISE_GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tuist
+        run: |
+          which mise || brew install mise
+          mise trust && mise install
+      - run: mise exec -- tuist generate --no-open
+      - run: xcodebuild -workspace Cleaner.xcworkspace -scheme Cleaner -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build/ci CODE_SIGNING_ALLOWED=NO build -quiet

@@ -1,0 +1,48 @@
+# scripts/release.sh가 올린 릴리스 초안의 DMG를 확인하고, 업데이트 목록에 서명해 초안에 붙인다. 공개는 사람이 한다.
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 버전 (예 0.1.1)
+        required: true
+      dry_run:
+        description: 연습 (서명만 해 보고 릴리스에는 붙이지 않음)
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  appcast:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MISE_GITHUB_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: DMG 확인
+        run: |
+          mkdir -p feed "$RUNNER_TEMP/dmg"
+          gh release download "v$VERSION" --pattern Cleaner.dmg --dir feed
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" feed/Cleaner.dmg
+          app="$RUNNER_TEMP/dmg/Cleaner.app"
+          codesign --verify --deep --strict -R='notarized and identifier "com.indextrown.Cleaner"' "$app"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION"
+          hdiutil detach -quiet "$RUNNER_TEMP/dmg"
+      - name: Sparkle 도구
+        run: |
+          which mise || brew install mise
+          mise trust && mise install
+          mise exec -- tuist generate --no-open
+          xcodebuild -workspace Cleaner.xcworkspace -scheme Cleaner -resolvePackageDependencies -clonedSourcePackagesDirPath "$RUNNER_TEMP/packages" -quiet
+      - name: 업데이트 목록 서명
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: scripts/appcast.sh "$VERSION" feed "$RUNNER_TEMP/packages/artifacts/sparkle/Sparkle/bin"
+      - name: 초안에 붙이기
+        if: ${{ !inputs.dry_run }}
+        run: gh release upload "v$VERSION" feed/appcast.xml
