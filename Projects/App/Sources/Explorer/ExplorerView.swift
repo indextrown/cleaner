@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ExplorerView: View {
     @Bindable var model: ExplorerModel
+    let cleanupEntries: [CleanupEntry]
     @State private var selection: Set<ExplorerRow.ID> = []
     @State private var sortOrder = [KeyPathComparator(\ExplorerRow.bytes, order: .reverse)]
     @State private var pendingPlan: DeletionPlan?
@@ -11,23 +12,37 @@ struct ExplorerView: View {
     var body: some View {
         VStack(spacing: 0) {
             if !model.hasFullDiskAccess {
-                fullDiskAccessBanner
-                Divider()
+                FullDiskAccessBanner { model.refreshFullDiskAccess() }
             }
             if model.isScanning {
                 scanningView
             } else if let current = model.current {
-                VolumeSummaryView(model: model)
-                Divider()
-                BreadcrumbBar(model: model)
-                Divider()
-                table(for: current)
-                statusBar
+                if !model.buckets.isEmpty {
+                    Picker("보는 방법", selection: $model.showsBuckets) {
+                        Text("종류별").tag(true)
+                        Text("폴더별").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .padding(.vertical, 10)
+                    Divider()
+                }
+                if model.showsBuckets {
+                    StorageBucketsView(model: model, cleanupEntries: cleanupEntries)
+                } else {
+                    VolumeSummaryView(model: model)
+                    Divider()
+                    BreadcrumbBar(model: model)
+                    Divider()
+                    table(for: current)
+                    statusBar
+                }
             } else {
                 emptyView
             }
         }
-        .navigationTitle("큰 폴더 탐색")
+        .navigationTitle("큰 파일·폴더 찾기")
         .navigationSubtitle(model.root?.title ?? "")
         .toolbar { toolbar }
         .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { result in
@@ -148,25 +163,6 @@ struct ExplorerView: View {
 
     // MARK: - 상태
 
-    private var fullDiskAccessBanner: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "lock.shield")
-                .foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("전체 디스크 접근 권한이 없습니다")
-                    .fontWeight(.semibold)
-                Text("데스크탑·문서·다운로드, 다른 앱의 데이터, iCloud, 메일·메시지 폴더는 건너뛰고 \"권한 필요\"로 표시합니다. 권한 없이 읽으면 macOS가 폴더마다 허용 여부를 묻고 스캔이 멈추기 때문입니다.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("시스템 설정 열기") { Finder.openFullDiskAccessSettings() }
-            Button("다시 확인") { model.refreshFullDiskAccess() }
-        }
-        .padding(12)
-        .background(Color.orange.opacity(0.08))
-    }
-
     private var scanningView: some View {
         VStack(spacing: 14) {
             ProgressView()
@@ -197,13 +193,13 @@ struct ExplorerView: View {
             if let message = model.errorMessage {
                 Text(message)
             } else {
-                Text("폴더를 스캔해 무엇이 공간을 차지하는지 크기순으로 보여줍니다. 숨김 폴더와 ~/Library도 포함합니다.")
+                Text("무엇이 공간을 차지하는지 크기순으로 보여 줍니다. 디스크 전체를 보면 설정 앱의 \"시스템 데이터\"에 무엇이 들었는지도 나옵니다.")
             }
         } actions: {
             HStack {
-                Button("홈 폴더 스캔") { model.scan(.home) }
+                Button("디스크 전체 보기") { model.scan(.dataVolume) }
                     .buttonStyle(.borderedProminent)
-                Button("디스크 전체 스캔") { model.scan(.dataVolume) }
+                Button("홈 폴더만") { model.scan(.home) }
                 Button("다른 폴더…") { choosesFolder = true }
             }
         }
@@ -241,10 +237,6 @@ struct ExplorerView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
-            Button("위로", systemImage: "chevron.left") { model.goUp() }
-                .disabled(model.trail.count <= 1)
-        }
         ToolbarItemGroup {
             Menu("스캔", systemImage: "magnifyingglass") {
                 Button("홈 폴더") { model.scan(.home) }
@@ -279,6 +271,11 @@ private struct BreadcrumbBar: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 2) {
+                Button("위 폴더로", systemImage: "arrow.up") { model.goUp() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .disabled(model.trail.count <= 1)
+                    .padding(.trailing, 6)
                 ForEach(Array(model.trail.enumerated()), id: \.offset) { depth, node in
                     if depth > 0 {
                         Image(systemName: "chevron.right")

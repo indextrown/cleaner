@@ -3,54 +3,38 @@ import CleanerCore
 import Foundation
 import Observation
 
-/// 정리 화면의 섹션. 등급과 같고, 도구에 물어서 찾은 시스템 항목만 따로 모은다.
+/// 찾은 것을 나누는 기준. 사용자가 할 일이 다른 두 가지뿐이다: 바로 지우거나, 보고 정하거나.
 enum CleanupSection: Int, CaseIterable, Identifiable {
-    case buildArtifact
-    case cache
+    case safe
     case review
-    case system
 
     var id: Int { rawValue }
 
+    init(_ grade: CleanupGrade) {
+        self = switch grade {
+        case .buildArtifact, .cache: .safe
+        case .review: .review
+        }
+    }
+
     var title: String {
         switch self {
-        case .buildArtifact: "빌드 산출물"
-        case .cache: "캐시"
-        case .review: "판단 필요"
-        case .system: "시스템 항목"
+        case .safe: "지워도 되는 것"
+        case .review: "확인하고 지울 것"
         }
     }
 
     var subtitle: String {
         switch self {
-        case .buildArtifact: "다시 빌드하면 생김"
-        case .cache: "다시 내려받거나 앱을 실행하면 생김"
-        case .review: "지우기 전에 확인이 필요해 기본으로 고르지 않음"
-        case .system: "도구 명령으로 정리"
+        case .safe: "다시 빌드하거나 내려받으면 생깁니다"
+        case .review: "다시 생기지 않는 것도 있어 직접 고릅니다"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .buildArtifact: "hammer.fill"
-        case .cache: "archivebox.fill"
+        case .safe: "checkmark.circle.fill"
         case .review: "exclamationmark.triangle.fill"
-        case .system: "gearshape.2.fill"
-        }
-    }
-}
-
-/// 정리 후보를 찾는 단계. 진행 화면에 차례로 보여 준다.
-enum CleanupPhase: Int, CaseIterable {
-    case projects
-    case locations
-    case simulators
-
-    var title: String {
-        switch self {
-        case .projects: "프로젝트 폴더의 빌드 산출물"
-        case .locations: "캐시 위치"
-        case .simulators: "시뮬레이터·Homebrew 항목"
         }
     }
 }
@@ -87,6 +71,7 @@ struct CleanupEntry: Identifiable {
 
 struct CleanupGroup: Identifiable {
     let id: String
+    let section: CleanupSection
     let title: String
     let note: String?
     let path: String?
@@ -107,7 +92,7 @@ enum SelectionState {
 final class CleanupModel {
     private static let projectRootsKey = "projectRoots"
 
-    /// 프로젝트 규칙(node_modules 등)을 찾을 폴더. 사용자가 고르고, 앱을 다시 켜도 남는다.
+    /// 프로젝트 규칙(node_modules 등)을 찾을 폴더. 고르기 전에는 홈 전체에서 찾는다.
     var projectRoots: [String] {
         didSet { UserDefaults.standard.set(projectRoots, forKey: Self.projectRootsKey) }
     }
@@ -118,9 +103,6 @@ final class CleanupModel {
 
     private(set) var isScanning = false
     private(set) var hasScanned = false
-    private(set) var phase = CleanupPhase.projects
-    /// 지금 스캔하는 프로젝트 폴더.
-    private(set) var phaseDetail = ""
     /// 홈이 있는 데이터 볼륨의 사용량. 찾기와 정리가 끝날 때마다 다시 읽는다.
     private(set) var volume = VolumeUsage(path: NSHomeDirectory())
     private(set) var progress = ExplorerModel.Progress()
@@ -133,7 +115,7 @@ final class CleanupModel {
     private var scanTask: Task<Void, Never>?
 
     init() {
-        projectRoots = UserDefaults.standard.stringArray(forKey: Self.projectRootsKey) ?? []
+        projectRoots = UserDefaults.standard.stringArray(forKey: Self.projectRootsKey) ?? [NSHomeDirectory()]
     }
 
     // MARK: - 찾기
@@ -142,8 +124,6 @@ final class CleanupModel {
         scanTask?.cancel()
         isScanning = true
         lastActionMessage = nil
-        phase = .projects
-        phaseDetail = ""
         progress = ExplorerModel.Progress()
         hasFullDiskAccess = PrivacyProtection.hasFullDiskAccess
 
@@ -166,52 +146,53 @@ final class CleanupModel {
             await BackgroundActivity.run("정리 후보 찾기") {
                 await find(projectRoots: roots, fullDiskAccess: fullDiskAccess, progress: scanProgress)
             }
-            isScanning = false
-            hasScanned = true
+            // 취소했으면 이미 다른 찾기가 돌고 있을 수 있으므로 상태를 건드리지 않는다.
+            if !Task.isCancelled { isScanning = false }
         }
     }
 
     func cancel() {
         scanTask?.cancel()
+        isScanning = false
+    }
+
+    func refreshFullDiskAccess() {
+        hasFullDiskAccess = PrivacyProtection.hasFullDiskAccess
     }
 
     private func find(projectRoots roots: [String], fullDiskAccess: Bool, progress: ScanProgress) async {
         // 권한 없이 보호 폴더를 읽으면 macOS가 폴더마다 허용 여부를 묻고 답할 때까지 멈춘다.
         let excluded = fullDiskAccess ? [] : PrivacyProtection.protectedPaths()
         let scanner = DiskScanner(options: ScanOptions(excludedPaths: excluded))
-        let engine = CleanupRuleEngine()
 
-        var reports: [CleanupReport] = []
-        var scannedRoots: [String] = []
+        var searched: [String] = []
         var skipped: [String] = []
-        for root in roots {
-            guard let resolved = Self.realPath(root) else { continue }
-            if excluded.contains(where: { resolved == $0 || resolved.hasPrefix($0 + "/") }) {
-                skipped.append(resolved)
-                continue
+        for root in roots.compactMap(Self.realPath) {
+            if excluded.contains(where: { root == $0 || root.hasPrefix($0 + "/") }) {
+                skipped.append(root)
+            } else {
+                searched.append(root)
             }
-            phase = .projects
-            phaseDetail = Self.abbreviate(resolved)
-            guard let scan = try? await scanner.scan(resolved, progress: progress) else { continue }
-            if Task.isCancelled { return }
-            reports.append(await GitTrackedFilter().apply(to: engine.evaluate(scan, projectRoots: [scan.root.name])))
-            scannedRoots.append(scan.root.name)
         }
 
-        phase = .locations
-        phaseDetail = ""
-        reports.append(await engine.evaluateLocations(outside: scannedRoots, scanner: scanner, progress: progress))
-        if Task.isCancelled { return }
-
-        phase = .simulators
-        let systemItems = await SystemItems.find()
-        leftoverAssets = await SimulatorItems.leftoverRuntimeAssets()
-
-        skippedRoots = skipped
-        entries = Self.entries(report: CleanupReport(merging: reports), systemItems: systemItems)
-        selection = Set(entries.filter(Self.isSelectedByDefault).map(\.id))
-        volume = VolumeUsage(path: NSHomeDirectory())
-        writeReportIfRequested()
+        // simctl과 brew는 답이 늦어서(brew 4초쯤) 폴더를 훑는 동안 함께 묻는다.
+        async let systemItems = SystemItems.find()
+        async let leftovers = SimulatorItems.leftoverRuntimeAssets()
+        do {
+            let report = try await CleanupRuleEngine().find(projectRoots: searched, scanner: scanner, progress: progress)
+            let (items, assets) = await (systemItems, leftovers)
+            if Task.isCancelled { return }
+            leftoverAssets = assets
+            skippedRoots = skipped
+            entries = Self.entries(report: report, systemItems: items)
+            selection = Set(entries.filter(Self.isSelectedByDefault).map(\.id))
+            volume = VolumeUsage(path: NSHomeDirectory())
+            hasScanned = true
+            writeReportIfRequested()
+        } catch is CancellationError {
+        } catch {
+            lastActionMessage = "찾지 못했습니다: \(Format.describe(error))"
+        }
     }
 
     /// 개발·확인용: 실행 인자 `-cleanupReport <경로>`가 있으면 찾은 결과 요약을 JSON으로 남긴다.
@@ -224,7 +205,7 @@ final class CleanupModel {
                 "count": members.count,
                 "bytes": members.reduce(0) { $0 + $1.bytes },
                 "selected": members.filter { selection.contains($0.id) }.count,
-                "groups": groups(in: section).count,
+                "groups": groups(of: members).count,
             ]
         }
         let report: [String: Any] = [
@@ -243,12 +224,7 @@ final class CleanupModel {
     }
 
     private static func isSelectedByDefault(_ entry: CleanupEntry) -> Bool {
-        guard entry.runningApplication == nil else { return false }
-        switch entry.section {
-        case .buildArtifact, .cache: return true
-        case .review: return false
-        case .system: return entry.systemItem?.grade == .cache
-        }
+        entry.section == .safe && entry.runningApplication == nil
     }
 
     // MARK: - 화면용 항목
@@ -257,11 +233,7 @@ final class CleanupModel {
         let runningApplications = NSWorkspace.shared.runningApplications
         // 이미 비어 있는 폴더(0KB)는 지워도 얻는 게 없으므로 보여 주지 않는다.
         var entries = report.candidates.filter { $0.bytes > 0 }.map { candidate in
-            let section: CleanupSection = switch candidate.grade {
-            case .buildArtifact: .buildArtifact
-            case .cache: .cache
-            case .review: .review
-            }
+            let section = CleanupSection(candidate.grade)
             var notes: [String] = []
             if candidate.trackedFileCount > 0 {
                 notes.append("git이 추적하는 파일 \(candidate.trackedFileCount.formatted())개 포함")
@@ -283,7 +255,8 @@ final class CleanupModel {
                 groupPath = root
                 title = String(candidate.path.dropFirst(root.count + 1))
                 detail = ([candidate.rule.title, candidate.evidence] + notes).joined(separator: " · ")
-            case .tool(let name):
+            case .tool(let tool):
+                let name = DeveloperCategory.isSimulator(ruleID: candidate.rule.id) ? DeveloperCategory.simulatorGroup : tool
                 groupID = "\(section.rawValue)/tool/\(name)"
                 groupTitle = name
                 groupNote = nil
@@ -344,16 +317,18 @@ final class CleanupModel {
             )
         }
         entries += systemItems.map { item in
-            CleanupEntry(
+            // 기기는 하나씩 고르므로 따로 묶고, 런타임은 시뮬레이터 캐시와 함께 묶는다.
+            let tool = item.tool == "Xcode" ? DeveloperCategory.simulatorGroup : item.tool
+            return CleanupEntry(
                 id: item.id,
-                section: .system,
-                groupID: "\(CleanupSection.system.rawValue)/tool/\(item.tool)",
-                groupTitle: item.tool,
+                section: CleanupSection(item.grade),
+                groupID: "\(CleanupSection(item.grade).rawValue)/tool/\(tool)",
+                groupTitle: tool,
                 groupNote: nil,
                 groupPath: nil,
                 title: item.title,
                 detail: item.detail,
-                restore: nil,
+                restore: item.restore,
                 sizeNote: nil,
                 bytes: item.bytes,
                 unsharedBytes: item.bytes,
@@ -435,12 +410,12 @@ final class CleanupModel {
 
     // MARK: - 묶음과 선택
 
-    func groups(in section: CleanupSection) -> [CleanupGroup] {
-        let sectionEntries = entries.filter { $0.section == section }
-        return Dictionary(grouping: sectionEntries, by: \.groupID)
+    func groups(of entries: [CleanupEntry]) -> [CleanupGroup] {
+        Dictionary(grouping: entries, by: \.groupID)
             .map { id, members in
                 CleanupGroup(
                     id: id,
+                    section: members[0].section,
                     title: members[0].groupTitle,
                     note: members[0].groupNote,
                     path: members[0].groupPath,
@@ -465,15 +440,20 @@ final class CleanupModel {
         }
     }
 
-    var selectedEntries: [CleanupEntry] {
+    func entries(in section: CleanupSection) -> [CleanupEntry] {
+        entries.filter { $0.section == section }
+    }
+
+    func selected(among entries: [CleanupEntry]) -> [CleanupEntry] {
         entries.filter { selection.contains($0.id) }
     }
 
     // MARK: - 정리
 
-    func plan() -> DeletionPlan {
-        let targets = selectedEntries.compactMap { $0.deletionTarget(moveToTrash: moveToTrash) }
-        return DeletionPlanner(policy: .cleanup()).plan(targets)
+    /// 고른 것을 지우는 계획. 쓰기 권한이 없는 항목은 macOS가 관리자 암호를 물은 뒤 휴지통으로 옮긴다.
+    func plan(for entries: [CleanupEntry]) -> DeletionPlan {
+        let targets = entries.compactMap { $0.deletionTarget(moveToTrash: moveToTrash) }
+        return DeletionPlanner(policy: .cleanup(), authorizesTrash: true).plan(targets)
     }
 
     func clean(_ plan: DeletionPlan) async {
@@ -481,7 +461,7 @@ final class CleanupModel {
         defer { isCleaning = false }
         do {
             let report = try await BackgroundActivity.run("정리") {
-                try await Deleter(policy: .cleanup()).execute(plan)
+                try await Deleter(policy: .cleanup(), authorizedTrash: WorkspaceTrash()).execute(plan)
             }
             let succeeded = Set(report.results.filter(\.status.succeeded).map(\.item.target.path))
             entries.removeAll { entry in

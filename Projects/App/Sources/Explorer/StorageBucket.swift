@@ -2,7 +2,6 @@ import AppKit
 import CleanerCore
 import Darwin
 import Foundation
-import Observation
 
 /// 시스템 데이터의 한 칸이 어떤 성격의 공간인지. 지울 수 있는지와 누가 관리하는지로 나눈다.
 enum StorageKind: CaseIterable {
@@ -26,9 +25,9 @@ enum StorageKind: CaseIterable {
 
     var advice: String {
         switch self {
-        case .cleanable: "다시 생기는 것이라 정리 탭에서 지울 수 있음"
+        case .cleanable: "다시 생기는 것이라 지워도 됨"
         case .appData: "앱이 저장한 데이터. 앱 안에서 지우거나 앱을 지워야 줄어듦"
-        case .developerTools: "개발 도구가 설치한 것. 일부는 정리 탭·시스템 항목에서 지울 수 있음"
+        case .developerTools: "개발 도구가 설치한 것. 일부는 \"지울 것 찾기\"로 지울 수 있음"
         case .macOS: "macOS가 관리하는 공간. 직접 지울 수 없음"
         case .unreadable: "전체 디스크 접근 권한으로도 읽을 수 없는 시스템 영역"
         case .userFiles: "설정 앱에서는 문서·응용 프로그램·macOS로 따로 나옴"
@@ -71,71 +70,16 @@ struct StorageBucket: Identifiable {
     }
 }
 
-@Observable
+/// 디스크 전체 스캔 결과를 설정 앱의 저장 공간 분류에 맞춰 칸으로 나눈다.
 @MainActor
-final class SystemDataModel {
-    static let dataVolume = "/System/Volumes/Data"
+enum StorageBreakdown {
+    nonisolated static let dataVolume = "/System/Volumes/Data"
 
-    private(set) var buckets: [StorageBucket] = []
-    private(set) var volume: VolumeUsage?
-    private(set) var isScanning = false
-    private(set) var hasScanned = false
-    private(set) var progress = ExplorerModel.Progress()
-    private(set) var hasFullDiskAccess = PrivacyProtection.hasFullDiskAccess
-    private(set) var errorMessage: String?
-
-    private var scanTask: Task<Void, Never>?
-
-    var systemBuckets: [StorageBucket] { buckets.filter(\.isSystemData) }
-    var otherBuckets: [StorageBucket] { buckets.filter { !$0.isSystemData } }
-
-    func scan() {
-        scanTask?.cancel()
-        isScanning = true
-        errorMessage = nil
-        progress = ExplorerModel.Progress()
-        hasFullDiskAccess = PrivacyProtection.hasFullDiskAccess
-        // 권한 없이 보호 폴더를 읽으면 macOS가 폴더마다 허용 여부를 묻고 답할 때까지 멈춘다.
-        let options = ScanOptions(excludedPaths: hasFullDiskAccess ? [] : PrivacyProtection.protectedPaths())
-        let scanProgress = ScanProgress()
-        scanTask = Task {
-            let poller = Task {
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(250))
-                    progress = ExplorerModel.Progress(
-                        directories: scanProgress.directories,
-                        files: scanProgress.files,
-                        bytes: scanProgress.bytes,
-                        currentPaths: scanProgress.currentPaths
-                    )
-                }
-            }
-            defer { poller.cancel() }
-            do {
-                let result = try await BackgroundActivity.run("시스템 데이터 분석") {
-                    try await DiskScanner(options: options).scan(Self.dataVolume, progress: scanProgress)
-                }
-                let volume = VolumeUsage(path: Self.dataVolume)
-                self.volume = volume
-                buckets = Self.buckets(from: result, volume: volume, homeDirectory: NSHomeDirectory())
-                hasScanned = true
-            } catch is CancellationError {
-            } catch {
-                errorMessage = Format.describe(error)
-            }
-            isScanning = false
-        }
-    }
-
-    func cancel() {
-        scanTask?.cancel()
-    }
-
-    /// 정리 탭이 찾은 후보 중 이 칸에 드는 것의 크기(최소, 최대).
-    func cleanableBytes(in bucket: StorageBucket, entries: [CleanupEntry]) -> (minimum: Int64, maximum: Int64) {
+    /// "지울 것 찾기"로 찾은 것 중 이 칸에 드는 것의 크기(최소, 최대).
+    static func cleanableBytes(in bucket: StorageBucket, entries: [CleanupEntry]) -> (minimum: Int64, maximum: Int64) {
         entries.reduce(into: (minimum: Int64(0), maximum: Int64(0))) { sum, entry in
             guard let path = entry.candidate?.path ?? entry.systemItem?.path,
-                  bucket.contains(Self.realPath(path))
+                  bucket.contains(realPath(path))
             else { return }
             sum.minimum += entry.unsharedBytes
             sum.maximum += entry.bytes
@@ -186,7 +130,7 @@ final class SystemDataModel {
         let specs: [Spec] = [
             Spec(
                 id: "runtimes", title: "시뮬레이터 런타임", systemImage: "iphone.gen3", kind: .developerTools,
-                note: "iOS 등 시뮬레이터 운영체제. 등록된 런타임은 정리 탭의 시스템 항목에서 지울 수 있고, 등록이 풀린 남은 에셋은 SIP로 보호돼 macOS만 지움",
+                note: "iOS 등 시뮬레이터 운영체제. 등록된 런타임은 \"확인하고 지울 것\"에서 지울 수 있고, 등록이 풀린 남은 에셋은 SIP로 보호돼 macOS만 지움",
                 paths: runtimeAssets + ["/Library/Developer/CoreSimulator"]
             ),
             Spec(
@@ -196,27 +140,27 @@ final class SystemDataModel {
             ),
             Spec(
                 id: "containers", title: "샌드박스 앱 데이터", systemImage: "shippingbox", kind: .appData,
-                note: "App Store 앱 등이 자기 컨테이너에 둔 문서·대화·설정. 그 안의 캐시는 정리 탭에 있음",
+                note: "App Store 앱 등이 자기 컨테이너에 둔 문서·대화·설정. 그 안의 캐시는 \"지워도 되는 것\"에 있음",
                 paths: [library + "/Containers", library + "/Group Containers"]
             ),
             Spec(
                 id: "applicationSupport", title: "앱 지원 파일", systemImage: "app.badge", kind: .appData,
-                note: "앱이 Application Support에 둔 데이터. Electron 앱 캐시는 정리 탭에 있음",
+                note: "앱이 Application Support에 둔 데이터. Electron 앱 캐시는 \"지워도 되는 것\"에 있음",
                 paths: [library + "/Application Support"]
             ),
             Spec(
                 id: "caches", title: "앱 캐시", systemImage: "archivebox", kind: .cleanable,
-                note: "앱이 다시 만들 수 있는 캐시. macOS 것(com.apple.*)을 뺀 나머지는 정리 탭에 있음",
+                note: "앱이 다시 만들 수 있는 캐시. macOS 것(com.apple.*)을 뺀 나머지는 \"지워도 되는 것\"에 있음",
                 paths: [library + "/Caches"]
             ),
             Spec(
                 id: "developer", title: "Xcode·시뮬레이터 기기", systemImage: "hammer", kind: .developerTools,
-                note: "DerivedData·기기 지원 파일·프리뷰는 정리 탭의 캐시에, 시뮬레이터 기기는 시스템 항목에 있음",
+                note: "DerivedData·기기 지원 파일·프리뷰는 \"지워도 되는 것\"에, 시뮬레이터 기기는 \"확인하고 지울 것\"에 있음",
                 paths: [library + "/Developer"]
             ),
             Spec(
                 id: "android", title: "Android SDK·에뮬레이터", systemImage: "iphone", kind: .developerTools,
-                note: "Android Studio가 설치한 SDK와 에뮬레이터. 시스템 이미지·에뮬레이터는 정리 탭의 판단 필요에 있음",
+                note: "Android Studio가 설치한 SDK와 에뮬레이터. 시스템 이미지·에뮬레이터는 \"확인하고 지울 것\"에 있음",
                 paths: [library + "/Android", home + "/.android"]
             ),
             Spec(
@@ -226,7 +170,7 @@ final class SystemDataModel {
             ),
             Spec(
                 id: "hiddenHome", title: "홈의 숨김 폴더", systemImage: "eye.slash", kind: .developerTools,
-                note: "개발 도구가 만든 설정·캐시·내려받은 패키지(.npm, .gradle 등). 캐시 부분은 정리 탭에 있음",
+                note: "개발 도구가 만든 설정·캐시·내려받은 패키지(.npm, .gradle 등). 캐시 부분은 \"지워도 되는 것\"에 있음",
                 paths: hiddenHome
             ),
             Spec(
@@ -236,12 +180,12 @@ final class SystemDataModel {
             ),
             Spec(
                 id: "homebrew", title: "Homebrew·직접 설치한 도구", systemImage: "terminal", kind: .developerTools,
-                note: "brew로 설치한 패키지. 옛 버전은 정리 탭의 시스템 항목(brew cleanup)에 있음",
+                note: "brew로 설치한 패키지. 옛 버전은 \"지워도 되는 것\"(brew cleanup)에 있음",
                 paths: ["/opt", "/usr/local"]
             ),
             Spec(
                 id: "private", title: "스왑·임시 파일", systemImage: "memorychip", kind: .macOS,
-                note: "가상 메모리(스왑)와 임시 파일. 재시동하면 줄어듦. 사용자 임시 캐시 일부는 정리 탭에 있음",
+                note: "가상 메모리(스왑)와 임시 파일. 재시동하면 줄어듦. 사용자 임시 캐시 일부는 \"지워도 되는 것\"에 있음",
                 paths: ["/private"]
             ),
             Spec(
@@ -256,7 +200,7 @@ final class SystemDataModel {
             ),
             Spec(
                 id: "applications", title: "응용 프로그램", systemImage: "square.grid.2x2", kind: .userFiles, isSystemData: false,
-                note: "설정 앱의 응용 프로그램. 앱 탭에서 지울 수 있음",
+                note: "설정 앱의 응용 프로그램. \"앱 지우기\"에서 지울 수 있음",
                 paths: ["/Applications"]
             ),
             Spec(

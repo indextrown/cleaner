@@ -42,7 +42,7 @@ final class ExplorerModel {
         var path: String {
             switch self {
             case .home: NSHomeDirectory()
-            case .dataVolume: "/System/Volumes/Data"
+            case .dataVolume: StorageBreakdown.dataVolume
             case .folder(let path): path
             }
         }
@@ -66,6 +66,10 @@ final class ExplorerModel {
     private(set) var root: Root?
     private(set) var result: ScanResult?
     private(set) var volume: VolumeUsage?
+    /// 디스크 전체를 스캔했을 때 종류별로 나눈 칸. 다른 폴더를 스캔하면 비어 있다.
+    private(set) var buckets: [StorageBucket] = []
+    /// 종류별 화면을 보는 중인지. 끄면 폴더별 표를 보여 준다.
+    var showsBuckets = false
     private(set) var isScanning = false
     private(set) var progress = Progress()
     private(set) var errorMessage: String?
@@ -93,6 +97,8 @@ final class ExplorerModel {
         errorMessage = nil
         lastActionMessage = nil
         result = nil
+        buckets = []
+        showsBuckets = false
         trail = []
         progress = Progress()
 
@@ -120,6 +126,10 @@ final class ExplorerModel {
                 self.result = result
                 trail = [result.root]
                 volume = VolumeUsage(path: result.root.name)
+                if root == .dataVolume {
+                    buckets = StorageBreakdown.buckets(from: result, volume: volume, homeDirectory: NSHomeDirectory())
+                    showsBuckets = true
+                }
                 writeScanReportIfRequested(result)
             } catch is CancellationError {
                 self.root = nil
@@ -141,6 +151,18 @@ final class ExplorerModel {
     func open(_ node: DirectoryNode) {
         guard node.status == .scanned else { return }
         trail.append(node)
+    }
+
+    /// 종류별 화면에서 고른 폴더를 폴더별 표로 연다. 경로에는 `/System/Volumes/Data`가 붙어 있지 않다.
+    func open(path: String) {
+        guard var node = result?.root.descendant(atPath: StorageBreakdown.dataVolume + path) else { return }
+        var trail = [node]
+        while let parent = node.parent {
+            trail.insert(parent, at: 0)
+            node = parent
+        }
+        self.trail = trail
+        showsBuckets = false
     }
 
     func goUp() {

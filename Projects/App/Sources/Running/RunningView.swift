@@ -29,7 +29,7 @@ struct RunningView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .navigationTitle("실행 중")
+        .navigationTitle("실행 중인 것 끄기")
         .navigationSubtitle("5초마다 새로 고침")
         .toolbar {
             Button { Task { await model.refresh() } } label: {
