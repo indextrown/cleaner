@@ -202,7 +202,10 @@ struct ExplorerView: View {
                 Button("홈 폴더만") { model.scan(.home) }
                 Button("다른 폴더…") { choosesFolder = true }
             }
+            .fixedSize()
         }
+        // 남은 높이를 채워야 위의 권한 안내가 가운데로 밀려 내려오지 않는다.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder
