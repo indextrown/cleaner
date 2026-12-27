@@ -51,6 +51,50 @@ import Testing
         #expect(web.forceStop == .signal(pids: [123, 124], signal: SIGKILL))
     }
 
+    @Test func keepsClaudeCodeOutOfStopAll() {
+        let home = "/Users/me"
+        let processes = [
+            // 설치 프로그램으로 설치한 Claude Code와 그 안에서 켠 개발 서버
+            process(10, "2.1.353", path: "/Users/me/.local/share/claude/versions/2.1.353", memory: 500),
+            process(11, "node", parent: 10, path: "/opt/homebrew/bin/node", memory: 100),
+            // npm으로 설치한 Claude Code
+            process(20, "node", path: "/opt/homebrew/bin/node", memory: 400),
+            process(21, "node", path: "/opt/homebrew/bin/node", memory: 400),
+            // Claude Code를 안에서 돌리는 웹 터미널
+            process(30, "node", path: "/opt/homebrew/bin/node", memory: 50),
+            process(31, "zsh", parent: 30, path: "/bin/zsh", memory: 5),
+            process(32, "2.1.353", parent: 31, path: "/Users/me/.local/share/claude/versions/2.1.353", memory: 500),
+            // 이름만 비슷한 내 프로젝트
+            process(40, "node", path: "/opt/homebrew/bin/node", memory: 60),
+        ]
+        let arguments: [Int32: [String]] = [
+            10: ["claude", "비밀 질문"],
+            11: ["node", "/Users/me/web/node_modules/.bin/vite"],
+            20: ["node", "/opt/homebrew/bin/claude"],
+            21: ["node", "--no-warnings", "/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js"],
+            30: ["node", "/opt/homebrew/bin/wetty"],
+            40: ["node", "/Users/me/claude-dashboard/server.js"],
+        ]
+
+        let items = RunningItems.serverItems(
+            ports: [10: [60000], 11: [5173], 20: [60001], 21: [60002], 30: [3000], 40: [4000]],
+            processes: processes, excluding: [], homeDirectory: home,
+            workingDirectory: { $0 == 10 ? "/Users/me/web" : nil },
+            arguments: { arguments[$0] ?? [] }
+        )
+        let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+
+        #expect(items.filter(\.stopsWithAll).map(\.id).sorted() == ["server.11", "server.40"])
+        #expect(byID["server.10"]?.title == "Claude Code · web")
+        #expect(byID["server.10"]?.detail == "2.1.353 · 포트 60000 · ~/web")
+        #expect(byID["server.20"]?.title == "Claude Code")
+        #expect(byID["server.30"]?.title == "node")
+        // 하나씩 끄는 것은 그대로 된다.
+        #expect(byID["server.10"]?.stop == .signal(pids: [10], signal: SIGTERM))
+        // 끌 수 있는 서버가 위에 온다.
+        #expect(items.map(\.stopsWithAll) == [true, true, false, false, false, false])
+    }
+
     @Test func sumsMemoryOfEachBootedSimulator() {
         let booted = Data("""
         {"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-26-0": [

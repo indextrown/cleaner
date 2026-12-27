@@ -49,14 +49,15 @@ struct RunningView: View {
             Text("저장하지 않은 내용이 사라질 수 있어요.")
         }
         .confirmationDialog(
-            "\(pendingStopAll?.title ?? "") \(pendingStopAll.map { model.items(in: $0).count } ?? 0)개를 모두 끌까요?",
+            "\(pendingStopAll?.title ?? "") \(pendingStopAll.map { model.stoppableItems(in: $0).count } ?? 0)개를 모두 끌까요?",
             isPresented: Binding(get: { pendingStopAll != nil }, set: { if !$0 { pendingStopAll = nil } }),
             presenting: pendingStopAll
         ) { group in
             Button("모두 끄기", role: .destructive) { Task { await model.stopAll(in: group) } }
             Button("취소", role: .cancel) {}
         } message: { group in
-            Text(group.subtitle)
+            let kept = model.items(in: group).count - model.stoppableItems(in: group).count
+            Text(group.subtitle + (kept > 0 ? "\nClaude Code가 쓰는 \(kept)개는 끄지 않아요." : ""))
         }
     }
 
@@ -80,7 +81,7 @@ struct RunningView: View {
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                 Spacer()
-                if group != .applications, !items.isEmpty {
+                if group != .applications, items.contains(where: \.stopsWithAll) {
                     Button("모두 끄기") { pendingStopAll = group }
                         .buttonStyle(.link)
                 }
@@ -108,9 +109,15 @@ struct RunningView: View {
         HStack(spacing: 10) {
             icon(item)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.title)
-                    .fontWeight(.medium)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(item.title)
+                        .fontWeight(.medium)
+                        .lineLimit(1)
+                    if !item.stopsWithAll {
+                        Badge(text: "모두 끄기에서 제외", color: .secondary)
+                            .help("Claude Code가 쓰고 있어 모두 끄기로는 끄지 않아요. 오른쪽 버튼으로 따로 끌 수 있어요")
+                    }
+                }
                 Text(item.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
