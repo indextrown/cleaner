@@ -41,8 +41,8 @@ let project = Project(
                     "SWIFT_VERSION": "6.0",
                     // Resources/AppIcon.icon. Icon Composer(Xcode에 들어 있음)로 열어 고친다.
                     "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
-                    "MARKETING_VERSION": "0.1.2",
-                    "CURRENT_PROJECT_VERSION": "3",
+                    "MARKETING_VERSION": "0.1.3",
+                    "CURRENT_PROJECT_VERSION": "4",
                     // 서명 팀은 Signing.xcconfig(git 제외)에 적는다.
                     // Tuist가 타깃에 넣는 기본값("-")이 xcconfig보다 우선하므로, 타깃 설정이 xcconfig 변수를 가리키게 한다.
                     "CODE_SIGN_STYLE": "Automatic",
