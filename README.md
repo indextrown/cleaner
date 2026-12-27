@@ -1,6 +1,7 @@
-# Cleaner
-
-맥 저장공간 청소 도구다. 빌드 산출물·캐시를 프로젝트 계층별로 찾아 지우고, 큰 폴더를 크기순으로 탐색한다.
+<p align="center"><img src="docs/images/icon.png" width="112" alt="Cleaner 아이콘"></p>
+<h1 align="center">Cleaner</h1>
+<p align="center">맥 저장공간을 청소하는 앱이다.<br>지워도 다시 생기는 빌드 파일과 캐시를 찾아 지우고, 켜 둔 채 잊은 것을 끈다.</p>
+<p align="center"><img src="docs/images/files.png" width="720" alt="파일 지우기 화면. 지워도 되는 것 47.89GB를 찾았다 (예시 폴더로 찍은 화면)"></p>
 
 현재는 CleanerCore, CLI(스캔, 정리 후보, 삭제, 시스템 항목, 앱 목록·제거), SwiftUI 앱(파일 지우기, 개발 파일 지우기, 실행 중인 것 끄기, 자동 업데이트)까지 구현되어 있다. CLI의 `clean`과 `uninstall`은 `--yes`를 주지 않으면 미리보기만 한다.
 
@@ -38,6 +39,8 @@ open build/Cleaner.app
 
 - **서명**: `Projects/App/Configuration.xcconfig`가 `Signing.xcconfig`(git 제외)를 선택적으로 불러온다. `Signing.example.xcconfig`를 복사해 `CLEANER_CODE_SIGN_IDENTITY`와 `DEVELOPMENT_TEAM`을 적는다. 고정 인증서로 서명해야 macOS가 다시 빌드한 앱을 같은 앱으로 보고, 한 번 준 권한을 유지한다. 파일이 없으면 ad-hoc 서명이 되어 빌드할 때마다 권한을 새로 묻는다.
 - **전체 디스크 접근 권한**: 시스템 설정 > 개인정보 보호 및 보안 > 전체 디스크 접근 권한에서 Cleaner를 한 번 켜 두면 폴더마다 허용을 묻지 않는다. 권한이 없으면 데스크탑·문서·다운로드, 다른 앱의 데이터, iCloud, 메일 같은 보호 폴더는 건너뛰고 "권한 필요"로 보여 준다. 권한 없이 그 폴더를 읽으면 macOS가 확인 창을 띄우고, 사용자가 답할 때까지 스캔이 멈추기 때문이다.
+- **아이콘**: `Projects/App/Resources/AppIcon.icon`을 Icon Composer(Xcode에 들어 있음)로 열어 고친다. README의 그림은 `docs/images`에 있다.
+
 사이드바는 하려는 일로 나눈다. 기능이 늘면 `MainTask`(`RootView.swift`)에 줄을 더한다.
 
 ### 파일 지우기
@@ -54,6 +57,8 @@ open build/Cleaner.app
 - **남은 런타임 에셋**: 등록이 풀렸는데 `/System/Library/AssetsV2`에 남은 런타임 에셋을 따로 보여 준다. SIP로 보호되어 앱에서는 지우지 못한다.
 
 ### 개발 파일 지우기
+
+<p align="center"><img src="docs/images/developer.png" width="720" alt="개발 파일 지우기 화면. Xcode, 시뮬레이터, 프로젝트 빌드 파일을 나눠 보여 준다 (예시 폴더로 찍은 화면)"></p>
 
 같은 찾기 결과에서 개발 도구가 남긴 것만 모아 Xcode, 시뮬레이터(기기·런타임·프리뷰와 테스트용 복제본), 프로젝트 빌드 파일, 패키지·도구 캐시로 나눠 보여 준다. 선택은 "파일 지우기"와 함께 쓴다. 다시 생기지 않을 수 있는 묶음에는 "보고 정하기"를 붙이고 고르지 않는다.
 
