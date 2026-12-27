@@ -39,8 +39,8 @@ let project = Project(
             settings: .settings(
                 base: [
                     "SWIFT_VERSION": "6.0",
-                    "MARKETING_VERSION": "0.1.0",
-                    "CURRENT_PROJECT_VERSION": "1",
+                    "MARKETING_VERSION": "0.1.1",
+                    "CURRENT_PROJECT_VERSION": "2",
                     // 서명 팀은 Signing.xcconfig(git 제외)에 적는다.
                     // Tuist가 타깃에 넣는 기본값("-")이 xcconfig보다 우선하므로, 타깃 설정이 xcconfig 변수를 가리키게 한다.
                     "CODE_SIGN_STYLE": "Automatic",

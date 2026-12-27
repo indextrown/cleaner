@@ -47,6 +47,11 @@ final class RunningModel {
         items.filter { $0.group == group }
     }
 
+    /// "모두 끄기"가 끌 항목.
+    func stoppableItems(in group: RunningItem.Group) -> [RunningItem] {
+        items(in: group).filter(\.stopsWithAll)
+    }
+
     func refresh() async {
         let applications = RunningApplicationInfo.regularApplications()
         items = await RunningItems.find(applications: applications)
@@ -89,7 +94,7 @@ final class RunningModel {
     }
 
     func stopAll(in group: RunningItem.Group) async {
-        for item in items(in: group) {
+        for item in stoppableItems(in: group) {
             await stop(item)
         }
     }

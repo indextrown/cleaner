@@ -34,6 +34,8 @@ public struct RunningItem: Identifiable, Sendable, Equatable {
     /// 아이콘을 보여 줄 앱 번들 경로.
     public let bundlePath: String?
     public let systemImage: String
+    /// false면 "모두 끄기"에서 뺀다. 하나씩 끄는 것은 된다.
+    public internal(set) var stopsWithAll = true
 }
 
 /// NSWorkspace에서 메인 스레드로 읽어 넘기는 앱 정보.
@@ -277,6 +279,18 @@ public enum RunningItems {
     /// 개발 서버로 볼 런타임 이름. 이 이름이 아니어도 홈 폴더 안에서 직접 빌드한 실행 파일은 서버로 본다.
     static let serverRuntimes = ["node", "bun", "deno", "python", "ruby", "java", "php", "dotnet", "beam.smp", "uvicorn", "gunicorn"]
 
+    /// Claude Code 세션인지. 대화 중에도 포트를 열어 두어 개발 서버처럼 보인다.
+    ///
+    /// 설치 프로그램은 `~/.local/share/claude/versions/<버전>`에서 실행하고, 프로세스 이름이 버전 번호로 나온다.
+    /// npm으로 설치하면 node가 `claude`나 `@anthropic-ai/claude-code/cli.js`를 실행한다.
+    static func isClaudeCode(_ process: ProcessEntry, arguments: (Int32) -> [String]) -> Bool {
+        let package = "/@anthropic-ai/claude-code/"
+        if process.path.contains("/claude/versions/") || process.path.contains(package) { return true }
+        guard ["node", "bun"].contains(process.name) else { return false }
+        guard let script = arguments(process.pid).dropFirst().first(where: { !$0.hasPrefix("-") }) else { return false }
+        return script.contains(package) || (script as NSString).lastPathComponent == "claude"
+    }
+
     static func serverItems(
         ports: [Int32: [Int]],
         processes: [ProcessEntry],
@@ -297,15 +311,23 @@ public enum RunningItems {
             let folder = workingDirectory(pid).flatMap { $0 == "/" ? nil : $0 }
             // node vite.js 같은 실행이면 스크립트 이름을 함께 보여 준다.
             let script = arguments(pid).dropFirst().first { !$0.hasPrefix("-") }.map { ($0 as NSString).lastPathComponent }
-            let title = folder.map { ($0 as NSString).lastPathComponent } ?? process.name
+            let folderName = folder.map { ($0 as NSString).lastPathComponent }
+            let isClaudeCode = isClaudeCode(process, arguments: arguments)
+            let title = isClaudeCode
+                ? ["Claude Code", folderName].compactMap(\.self).joined(separator: " · ")
+                : folderName ?? process.name
             var parts: [String] = []
-            parts.append(script.map { "\(process.name) \($0)" } ?? process.name)
+            // Claude Code의 인자에는 사용자가 쓴 질문이 들어 있을 수 있어 보여 주지 않는다.
+            parts.append(isClaudeCode ? process.name : script.map { "\(process.name) \($0)" } ?? process.name)
             parts.append("포트 " + ports.map(String.init).joined(separator: ", "))
             if let folder {
                 parts.append(folder.hasPrefix(homeDirectory) ? "~" + String(folder.dropFirst(homeDirectory.count)) : folder)
             }
             let detail = parts.joined(separator: " · ")
-            let members = ProcessTable.descendants(of: [pid], in: processes).subtracting(claimed)
+            let descendants = ProcessTable.descendants(of: [pid], in: processes)
+            let members = descendants.subtracting(claimed)
+            // Claude Code를 안에서 돌리는 서버(웹 터미널 등)도 끄면 대화가 함께 끊긴다.
+            let keepsClaudeCode = descendants.contains { byPID[$0].map { Self.isClaudeCode($0, arguments: arguments) } ?? false }
             return RunningItem(
                 id: "server.\(pid)",
                 group: .servers,
@@ -316,10 +338,11 @@ public enum RunningItems {
                 stop: .signal(pids: [pid], signal: SIGTERM),
                 forceStop: .signal(pids: members.sorted(), signal: SIGKILL),
                 bundlePath: nil,
-                systemImage: "network"
+                systemImage: isClaudeCode ? "terminal" : "network",
+                stopsWithAll: !keepsClaudeCode
             )
         }
-        .sorted { $0.title < $1.title }
+        .sorted { ($0.stopsWithAll ? 0 : 1, $0.title) < ($1.stopsWithAll ? 0 : 1, $1.title) }
     }
 
     // MARK: - 앱
