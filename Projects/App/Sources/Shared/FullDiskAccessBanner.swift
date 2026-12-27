@@ -19,7 +19,8 @@ struct FullDiskAccessBanner: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            .background(Color.orange.opacity(0.08))
+            // 안전 영역까지 칠하면 색이 제목 줄과 사이드바로 번진다.
+            .background(Color.orange.opacity(0.08), ignoresSafeAreaEdges: [])
             Divider()
         }
     }
