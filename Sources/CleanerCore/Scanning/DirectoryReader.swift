@@ -40,8 +40,11 @@ final class DirectoryReader {
 
     private let buffer: UnsafeMutableRawPointer
     private var request: attrlist
+    /// 볼륨에 스냅샷이 있으면 true. 스냅샷에 묶인 블록은 복제본 표시로 알 수 없어 모든 파일에 `PRIVATESIZE`를 묻는다.
+    private let asksEveryPrivateSize: Bool
 
-    init() {
+    init(asksEveryPrivateSize: Bool = false) {
+        self.asksEveryPrivateSize = asksEveryPrivateSize
         buffer = .allocate(byteCount: Self.bufferSize, alignment: 16)
         request = attrlist()
         request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
@@ -50,7 +53,9 @@ final class DirectoryReader {
         request.dirattr = attrgroup_t(ATTR_DIR_MOUNTSTATUS)
         request.fileattr = attrgroup_t(ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE)
         // FSOPT_ATTR_CMN_EXTENDED를 주면 forkattr 자리를 확장 common 속성(ATTR_CMNEXT_*)으로 읽는다.
-        request.forkattr = attrgroup_t(ATTR_CMNEXT_PRIVATESIZE)
+        // PRIVATESIZE는 파일마다 블록 목록을 읽어야 해서 다른 속성보다 9배쯤 느리다(폴더 4.7만 개: 1.1초 → 9.8초).
+        // 복제본일 수 있다는 표시(EF_MAY_SHARE_BLOCKS)를 대신 받아, 표시된 파일만 따로 묻는다.
+        request.forkattr = attrgroup_t(asksEveryPrivateSize ? ATTR_CMNEXT_PRIVATESIZE : ATTR_CMNEXT_EXT_FLAGS)
     }
 
     deinit {
@@ -60,7 +65,13 @@ final class DirectoryReader {
     /// `path`의 항목을 모두 읽어 `entries`에 덧붙인다.
     ///
     /// 경로 마지막 요소가 심볼릭 링크면 열지 않는다. 열린 디렉터리가 `device`와 다른 볼륨이면 읽지 않는다.
-    func read(path: String, device: dev_t, into entries: inout [DirectoryEntry]) throws(DirectoryReadError) {
+    /// `measuresSharing`이 false면 복제본도 따로 묻지 않고 `unsharedBytes`에 할당 크기를 넣는다.
+    func read(
+        path: String,
+        device: dev_t,
+        measuresSharing: Bool = true,
+        into entries: inout [DirectoryEntry]
+    ) throws(DirectoryReadError) {
         let fd = Self.retryingOnInterrupt { open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) }
         guard fd >= 0 else { throw .open(errno: errno) }
         defer { close(fd) }
@@ -79,9 +90,29 @@ final class DirectoryReader {
             var cursor = UnsafeRawPointer(buffer)
             for _ in 0..<count {
                 let length = cursor.loadUnaligned(as: UInt32.self)
-                entries.append(Self.parseEntry(at: cursor + MemoryLayout<UInt32>.size, device: device))
+                var (entry, mayShareBlocks) = Self.parseEntry(at: cursor + MemoryLayout<UInt32>.size, device: device)
+                if measuresSharing, mayShareBlocks, entry.kind == .file, entry.allocatedBytes > 0,
+                   let bytes = Self.privateSize(of: entry.name, in: fd) {
+                    entry.unsharedBytes = bytes
+                }
+                entries.append(entry)
                 cursor += Int(length)
             }
+        }
+    }
+
+    /// 파일 하나의 `PRIVATESIZE`. 볼륨이 주지 않으면 nil.
+    private static func privateSize(of name: String, in directory: Int32) -> Int64? {
+        var request = attrlist()
+        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        request.forkattr = attrgroup_t(ATTR_CMNEXT_PRIVATESIZE)
+        // 길이(UInt32) 바로 뒤에 값(off_t)이 4바이트 정렬로 붙는다.
+        return withUnsafeTemporaryAllocation(byteCount: 16, alignment: 8) { buffer in
+            let options = UInt32(FSOPT_ATTR_CMN_EXTENDED | FSOPT_NOFOLLOW)
+            guard getattrlistat(directory, name, &request, buffer.baseAddress!, buffer.count, UInt(options)) == 0,
+                  buffer.loadUnaligned(as: UInt32.self) >= 12
+            else { return nil }
+            return buffer.loadUnaligned(fromByteOffset: 4, as: off_t.self)
         }
     }
 
@@ -100,7 +131,10 @@ final class DirectoryReader {
     /// 항목 하나를 해석한다. 속성은 요청한 그룹 순서(common → dir → file → fork)와 그룹 안의 비트 순서로
     /// 붙어 있고, 실제로 돌려준 속성만 들어 있으므로 `returned` 비트를 보고 하나씩 읽는다.
     /// ATTR_CMN_ERROR는 비트 순서와 상관없이 ATTR_CMN_RETURNED_ATTRS 바로 뒤에 온다.
-    private static func parseEntry(at start: UnsafeRawPointer, device: dev_t) -> DirectoryEntry {
+    private static func parseEntry(
+        at start: UnsafeRawPointer,
+        device: dev_t
+    ) -> (entry: DirectoryEntry, mayShareBlocks: Bool) {
         var field = start
         let returned = field.loadUnaligned(as: attribute_set_t.self)
         field += MemoryLayout<attribute_set_t>.size
@@ -165,6 +199,12 @@ final class DirectoryReader {
             field += MemoryLayout<off_t>.size
         }
 
+        var mayShareBlocks = false
+        if has(returned.forkattr, ATTR_CMNEXT_EXT_FLAGS) {
+            mayShareBlocks = field.loadUnaligned(as: UInt64.self) & UInt64(EF_MAY_SHARE_BLOCKS) != 0
+            field += MemoryLayout<UInt64>.size
+        }
+
         let kind: DirectoryEntry.Kind = switch objectType {
         case fsobj_type_t(VREG.rawValue): .file
         case fsobj_type_t(VDIR.rawValue): .directory
@@ -176,7 +216,7 @@ final class DirectoryReader {
         let isVolumeBoundary = kind == .directory
             && (entryDevice != device || mountStatus & boundaryFlags != 0)
 
-        return DirectoryEntry(
+        let entry = DirectoryEntry(
             name: name,
             kind: kind,
             fileID: fileID,
@@ -186,5 +226,6 @@ final class DirectoryReader {
             isVolumeBoundary: isVolumeBoundary,
             error: error
         )
+        return (entry, mayShareBlocks)
     }
 }

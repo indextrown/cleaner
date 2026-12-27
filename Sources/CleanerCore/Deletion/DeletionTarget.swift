@@ -47,7 +47,7 @@ public struct DeletionTarget: Sendable, Identifiable {
 
     public let path: String
     public let identity: FileIdentity
-    public let method: Method
+    public internal(set) var method: Method
     public let title: String
     public let ruleID: String?
     public let grade: CleanupGrade?

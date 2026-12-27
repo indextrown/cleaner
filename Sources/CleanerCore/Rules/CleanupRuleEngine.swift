@@ -148,6 +148,77 @@ public struct CleanupRuleEngine: Sendable {
         return CleanupReport(merging: reports)
     }
 
+    /// 홈과 프로젝트 폴더에서 정리 후보를 찾는다.
+    ///
+    /// 홈 안은 한 번에 훑되 후보가 있을 수 있는 폴더에만 들어간다(`ScanFocus`). 한 번에 훑으므로 프로젝트와 전역 캐시가
+    /// 하드링크로 나눠 가진 파일(pnpm 저장소 등)도 한 번만 센다. 홈 밖의 캐시 위치는 그동안 따로 스캔한다.
+    /// `projectRoots`는 심볼릭 링크를 푼 경로로 준다. 취소하면 `CancellationError`를 던진다.
+    public func find(
+        projectRoots: [String],
+        scanner: DiskScanner = DiskScanner(),
+        progress: ScanProgress = ScanProgress()
+    ) async throws -> CleanupReport {
+        var scanner = scanner
+        scanner.options.excludedPaths.formUnion(skippedChildren())
+        let home = homeDirectory
+        let isInHome = { (path: String) in path == home || path.hasPrefix(home + "/") }
+        let outsideRoots = projectRoots.filter { !isInHome($0) }
+
+        var locationScanner = scanner
+        // 홈을 훑는 워커와 함께 돌므로 적게 쓴다.
+        locationScanner.options.threadCount = min(2, scanner.options.threadCount)
+        async let locations = evaluateLocations(outside: [home] + outsideRoots, scanner: locationScanner, progress: progress)
+
+        var reports: [CleanupReport] = []
+        for (root, projects) in [(home, projectRoots.filter(isInHome))] + outsideRoots.map({ ($0, [$0]) }) {
+            scanner.options.focus = focus(projectRoots: projects, excludedPaths: scanner.options.excludedPaths)
+            do {
+                let scan = try await scanner.scan(root, progress: progress)
+                reports.append(await GitTrackedFilter().apply(to: evaluate(scan, projectRoots: projects)))
+            } catch is ScanError where root != home {
+                // 연결을 끊은 외장 디스크처럼 지금 없는 프로젝트 폴더는 건너뛴다.
+            }
+        }
+        reports.append(await locations)
+        try Task.checkCancellation()
+        return CleanupReport(merging: reports)
+    }
+
+    /// 규칙이 가리키는 곳만 담은 지도.
+    func focus(projectRoots: [String], excludedPaths: Set<String> = []) -> ScanFocus {
+        var everything = Set<String>()
+        var artifactNames = Set<String>()
+        var contentRequirements: [Set<String>] = []
+        for rule in rules {
+            switch rule.scope {
+            case .project(let names, _):
+                artifactNames.formUnion(names)
+            case .projectContents(let childDirectories, _):
+                contentRequirements.append(childDirectories)
+            case .location(let location), .contentsOf(let location, _):
+                everything.insert(absolutePath(location))
+            case .nestedContentsOf(let location, let names, let skippingPrefixes):
+                let container = absolutePath(location)
+                guard !excludedPaths.contains(container) else { continue }
+                let owners = (try? FileManager.default.contentsOfDirectory(atPath: container)) ?? []
+                for owner in owners where !skippingPrefixes.contains(where: { owner.hasPrefix($0) }) {
+                    everything.formUnion(names.map { "\(container)/\(owner)/\($0)" })
+                }
+            }
+        }
+        return ScanFocus(
+            everything: everything,
+            projects: Set(projectRoots),
+            artifactNames: artifactNames,
+            contentRequirements: contentRequirements,
+            protectedPaths: ScanFocus.protectedPaths(homeDirectory: homeDirectory)
+        )
+    }
+
+    private func absolutePath(_ location: String) -> String {
+        location.hasPrefix("/") ? location : homeDirectory + "/" + location
+    }
+
     /// 후보에서 어차피 빠지는 하위 폴더(`~/Library/Caches/com.apple.*` 등). 이 안을 읽으면 macOS가 권한 확인 창을
     /// 띄우는 곳도 있어서(`com.apple.Music` 등) 위치 스캔에서는 아예 열지 않는다.
     private func skippedChildren() -> Set<String> {
@@ -191,11 +262,6 @@ public struct CleanupRuleEngine: Sendable {
 private struct Evaluation {
     /// `/System/Volumes/Data`를 스캔하면 트리 경로가 `/Users/...`가 아니라 이 접두어로 시작한다.
     private static let dataVolume = "/System/Volumes/Data"
-    /// 프로젝트가 들어 있지 않은 묶음 디렉터리. 앱 번들 안의 node_modules 같은 것을 건드리지 않게 한다.
-    private static let bundleSuffixes = [
-        ".app", ".framework", ".xcframework", ".bundle", ".xcarchive",
-        ".xcodeproj", ".xcworkspace", ".playground", ".photoslibrary",
-    ]
 
     let engine: CleanupRuleEngine
     let root: DirectoryNode
@@ -230,11 +296,7 @@ private struct Evaluation {
             if case .projectContents = $0.scope { true } else { false }
         }
 
-        let paths = [
-            engine.homeDirectory + "/Library", "/Library", "/System", "/Applications",
-            "/private", "/usr", "/opt", "/bin", "/sbin", "/Volumes", "/cores",
-        ]
-        protectedPaths = Set(paths + paths.map { Self.dataVolume + $0 })
+        protectedPaths = ScanFocus.protectedPaths(homeDirectory: engine.homeDirectory)
     }
 
     func report() -> CleanupReport {
@@ -401,9 +463,7 @@ private struct Evaluation {
     }
 
     private func shouldDescend(into node: DirectoryNode, path: String) -> Bool {
-        !node.name.hasPrefix(".")
-            && !Self.bundleSuffixes.contains(where: { node.name.hasSuffix($0) })
-            && !protectedPaths.contains(path)
+        ScanFocus.isProjectFolder(node.name) && !protectedPaths.contains(path)
     }
 
     private mutating func firstMatch(

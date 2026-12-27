@@ -41,7 +41,7 @@ public final class DirectoryNode: @unchecked Sendable {
         case unreadable(errno: Int32)
         /// 다른 볼륨이 마운트된 지점이라 들어가지 않았다.
         case otherVolume
-        /// `ScanOptions.excludedPaths`에 있어 들어가지 않았다.
+        /// `ScanOptions.excludedPaths`에 있거나 정리 후보가 있을 수 없는 곳이라 들어가지 않았다.
         case excluded
         /// iCloud·File Provider에서 아직 내려받지 않은(dataless) 디렉터리라 들어가지 않았다.
         case cloudOnly
