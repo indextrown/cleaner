@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 @testable import CleanerCore
 
@@ -178,16 +179,21 @@ import Testing
         try fixture.file("fast/visible.bin", bytes: 100_000)
         let slow = fixture.path("slow")
         var options = ScanOptions(threadCount: 2, directoryTimeout: .milliseconds(500))
-        // 권한 확인 창을 기다리며 open()이 멈춘 것처럼, 이 폴더만 3초 동안 붙잡는다.
+        // 권한 확인 창을 기다리며 open()이 멈춘 것처럼, 스캔이 끝날 때까지 이 폴더를 붙잡는다.
+        // 걸린 시간을 재면 느린 CI에서 실패하므로, 붙잡힌 채로도 스캔이 끝나는지를 본다.
+        let scanFinished = DispatchSemaphore(value: 0)
+        let waitedOut = Atomic<Bool>(false)
         options.beforeReading = { path in
-            if path == slow { Thread.sleep(forTimeInterval: 3) }
+            if path == slow, scanFinished.wait(timeout: .now() + 60) == .timedOut {
+                waitedOut.store(true, ordering: .relaxed)
+            }
         }
 
-        let start = ContinuousClock.now
         let result = try await DiskScanner(options: options).scan(fixture.root)
-        let elapsed = ContinuousClock.now - start
+        let waitedForSlowFolder = waitedOut.load(ordering: .relaxed)
+        scanFinished.signal()
 
-        #expect(elapsed < .seconds(2.5))
+        #expect(!waitedForSlowFolder)
         #expect(result.root.child(named: "slow")?.status == .unreadable(errno: ETIMEDOUT))
         #expect(result.issues == [ScanIssue(path: slow, errno: ETIMEDOUT)])
         #expect(result.root.totalBytes == fixture.allocatedBytes("fast/visible.bin"))
