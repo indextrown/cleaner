@@ -39,6 +39,8 @@ let project = Project(
             settings: .settings(
                 base: [
                     "SWIFT_VERSION": "6.0",
+                    // Resources/AppIcon.icon. Icon Composer(Xcode에 들어 있음)로 열어 고친다.
+                    "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
                     "MARKETING_VERSION": "0.1.2",
                     "CURRENT_PROJECT_VERSION": "3",
                     // 서명 팀은 Signing.xcconfig(git 제외)에 적는다.
